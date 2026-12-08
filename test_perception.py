@@ -1,4 +1,4 @@
-"""Test sans serveur : faux monde (format de réponse HYPOTHÉTIQUE) + exploration naïve par BFS."""
+"""Test without a server: fake world (HYPOTHETICAL reply format) + naive BFS exploration."""
 from collections import deque
 from perception import *
 
@@ -54,8 +54,8 @@ if __name__ == "__main__":
         if not fr: break
         t = min(fr, key=lambda c: abs(c[0] - p.pos[0]) + abs(c[1] - p.pos[1]))
         go(p, t)
-        assert not w.dead, f"mort en {w.pos}"
+        assert not w.dead, f"died at {w.pos}"
     print(p.map.render(p.pos))
-    print("visitées:", len(p.map.visited), "| puits certains:", sorted(p.map.certain_hazards("pit")))
-    print("puits réels:", sorted(w.pits), "| mort:", w.dead, "| trésors vus:", p.map.items)
+    print("visited:", len(p.map.visited), "| certain pits:", sorted(p.map.certain_hazards("pit")))
+    print("real pits:", sorted(w.pits), "| dead:", w.dead, "| treasures seen:", p.map.items)
     assert w.pits <= p.map.certain_hazards("pit") | p.map.possible_hazards("pit") or not w.dead

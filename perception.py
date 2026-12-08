@@ -1,26 +1,26 @@
-"""Partie A : connexion, perception, suivi d'état, carte et déduction logique.
+"""Part A: connection, perception, state tracking, map and logical deduction.
 
-Formats RÉELS observés sur le serveur (probe_log.txt) :
-  g -> "g;Game;272"                       (état;temps)
-  q -> "s;6;28;east;game;0;100"           (x;y;direction;état;score;énergie)
-  p -> "p;6;28"      o -> "o;" (vide si rien perçu)      u -> "u;Player 5#connected#0#100#Color [...];..."
-  À la connexion le serveur envoie aussi "Welcome..." et "hello;Player N" sans qu'on demande rien.
-  Les rotations (a, d) ne renvoient RIEN ; o, q, p, u, g ne coûtent aucun point.
+REAL formats observed on the server (probe_log.txt):
+  g -> "g;Game;272"                       (state;time)
+  q -> "s;6;28;east;game;0;100"           (x;y;direction;state;score;energy)
+  p -> "p;6;28"      o -> "o;" (empty if nothing perceived)      u -> "u;Player 5#connected#0#100#Color [...];..."
+  On connection the server also sends "Welcome..." and "hello;Player N" without being asked.
+  Turns (a, d) return NOTHING; o, q, p, u, g cost no points.
 """
 import re
 import socket
 from dataclasses import dataclass, field
 
 W, H = 59, 34
-# 0=haut(y-1) 1=droite 2=bas 3=gauche  (convention à confirmer avec 'q')
+# 0=up(y-1) 1=right 2=down 3=left  (convention to be confirmed with 'q')
 DIRS = [(0, -1), (1, 0), (0, 1), (-1, 0)]
 DIR_NAMES = {"north": 0, "up": 0, "east": 1, "right": 1, "south": 2, "down": 2, "west": 3, "left": 3}
 
-# ------------------------------------------------------------------ réseau
+# ------------------------------------------------------------------ network
 class Client:
-    """Un thread lit toutes les lignes du serveur. cmd() envoie, puis attend une ligne dont le préfixe
-    (ex. 's' pour q, 'o' pour o) correspond ; les autres lignes (Welcome, hello, diffusions) sont gardées
-    dans self.events."""
+    """A thread reads every line from the server. cmd() sends, then waits for a line whose prefix
+    (e.g. 's' for q, 'o' for o) matches; other lines (Welcome, hello, broadcasts) are kept
+    in self.events."""
     def __init__(self, host="atari.icad.puc-rio.br", port=8888, log=print):
         import queue, threading
         self.log = log
@@ -37,7 +37,15 @@ class Client:
             self.q.put(line.strip())
 
     def cmd(self, c, expect=None, timeout=3.0):
-        """expect = préfixe de la réponse attendue ('g','s','p','o','u') ou None (pas de réponse)."""
+        """expect = prefix of the expected reply ('g','s','p','o','u') or None (no reply)."""
+        import queue
+        while True:   # lines pushed by the server since the last command (e.g. 'd;Name', 'h;Name', stale 's;...')
+            try:
+                line = self.q.get_nowait()
+            except queue.Empty:
+                break
+            self.events.append(line)
+            self.log(f"[net] (unsolicited line) {line!r}")
         self.f.write(c + "\n"); self.f.flush()
         self.nb_cmd += 1
         if expect is None:
@@ -54,8 +62,8 @@ class Client:
                 self.log(f"[net] {c!r} -> {line!r}")
                 return line
             self.events.append(line)
-            self.log(f"[net] (ligne spontanée) {line!r}")
-        self.log(f"[net] {c!r} -> AUCUNE réponse '{expect}'")
+            self.log(f"[net] (unsolicited line) {line!r}")
+        self.log(f"[net] {c!r} -> NO '{expect}' reply")
         return ""
 
     def close(self):
@@ -75,7 +83,7 @@ class Obs:
     red: bool = False
     weak: bool = False
     green: bool = False
-    enemy_dist: int | None = None   # ennemi dans la ligne de mire
+    enemy_dist: int | None = None   # enemy in the line of sight
     damage: bool = False
     hit: bool = False
 
@@ -103,12 +111,12 @@ def parse_observation(line: str) -> Obs:
         elif t == "damage": o.damage = True
         elif t == "hit": o.hit = True
         else:
-            m = re.match(r"en[e]?[n]?[e]?my#(\d+)", t)  # tolère la faute "eneny" du PDF
+            m = re.match(r"en[e]?[n]?[e]?my#(\d+)", t)  # tolerates the "eneny" typo from the PDF
             if m: o.enemy_dist = int(m.group(1))
     return o
 
 def parse_user_status(line: str):
-    """'s;6;28;east;game;0;100' -> dict(x,y,dir,state,score,energy) ; None si format inattendu."""
+    """'s;6;28;east;game;0;100' -> dict(x,y,dir,state,score,energy) ; None if unexpected format."""
     t = line.strip().split(";")
     if len(t) < 7 or t[0] != "s":
         return None
@@ -118,20 +126,20 @@ def parse_user_status(line: str):
     except ValueError:
         return None
 
-# ------------------------------------------------------------------ carte + logique
+# ------------------------------------------------------------------ map + logic
 UNKNOWN, FREE, WALL = "unknown", "free", "wall"
 
 class WorldMap:
-    """Faits stockés ; sûreté/danger déduits à la demande (monde du Wumpus : brise -> puits voisin)."""
+    """Stored facts; safety/danger deduced on demand (Wumpus world: breeze -> neighboring pit)."""
     def __init__(self):
         self.visited = set()
         self.walls = set()
-        self.breeze = set()      # cases visitées où on a senti une brise
+        self.breeze = set()      # visited cells where a breeze was felt
         self.no_breeze = set()
         self.flash = set()
         self.no_flash = set()
         self.items = {}          # (x,y) -> "blue"|"red"|"weak"
-        self.last_enemy = None   # (x,y,tour) dernière position probable d'ennemi
+        self.last_enemy = None   # (x,y,turn) last probable enemy position
 
     @staticmethod
     def inside(x, y): return 0 <= x < W and 0 <= y < H
@@ -146,20 +154,20 @@ class WorldMap:
         if obs.blue: self.items[pos] = "blue"
         elif obs.red: self.items[pos] = "red"
         elif obs.weak: self.items[pos] = "weak"
-        else: self.items.pop(pos, None)   # case vide ou objet déjà pris
+        else: self.items.pop(pos, None)   # empty cell or item already taken
 
     def mark_wall(self, cell):
         if self.inside(*cell): self.walls.add(cell)
 
-    # --- déductions
+    # --- deductions
     def _hazard_free(self, c, kind):
-        """Case garantie sans puits (kind='pit') / sans téléporteur (kind='tele')."""
+        """Cell guaranteed to have no pit (kind='pit') / no teleporter (kind='tele')."""
         if c in self.visited: return True
         no = self.no_breeze if kind == "pit" else self.no_flash
         return any(n in no for n in self.neighbors(*c))
 
     def _suspects(self, src, kind):
-        """Voisins de src (case avec brise/flash) qui peuvent encore contenir le danger."""
+        """Neighbors of src (cell with breeze/flash) that may still contain the hazard."""
         return [n for n in self.neighbors(*src) if n not in self.walls and not self._hazard_free(n, kind)]
 
     def certain_hazards(self, kind="pit"):
@@ -189,7 +197,7 @@ class WorldMap:
     def is_safe(self, c): return self.status(c) in ("visited", "safe")
 
     def frontier(self):
-        """Cases sûres non visitées (cibles d'exploration pour B)."""
+        """Safe unvisited cells (exploration targets for part B)."""
         cand = set()
         for v in self.visited:
             for n in self.neighbors(*v):
@@ -208,45 +216,59 @@ class WorldMap:
             rows.append(r)
         return "\n".join(rows)
 
-# ------------------------------------------------------------------ agent (interface pour B)
+# ------------------------------------------------------------------ agent (interface for part B)
 class Perception:
-    """B appelle uniquement : forward/backward/turn_left/turn_right/grab/shoot/refresh,
-    puis lit .pos .dir .energy .score .state .obs .map
+    """Part B only calls: forward/backward/turn_left/turn_right/grab/shoot/refresh,
+    then reads .pos .dir .energy .score .state .obs .map
 
-    Mode normal  : après chaque action on fait 'o' + 'q' (position toujours lue au serveur).
-    Mode rapide  : après un déplacement on ne fait que 'o' (déduit la position : avancé si pas 'blocked'),
-                   et on resynchronise avec 'q' toutes les `sync_every` actions, ou tout de suite si on entre
-                   dans une case qui n'est pas prouvée sûre (risque de téléporteur). Un écart est signalé [DESYNC]."""
-    def __init__(self, client, log=print, rapide=False, sync_every=5):
-        self.c, self.log, self.rapide, self.sync_every = client, log, rapide, sync_every
+    Normal mode : after each action we do 'o' + 'q' (position always read from the server).
+    Fast mode   : after a move we only do 'o' (position deduced: moved if not 'blocked'),
+                  and we resync with 'q' every `sync_every` actions, or right away if we step
+                  into a cell that is not proven safe (teleporter risk). A mismatch is reported as [DESYNC]."""
+    def __init__(self, client, log=print, fast=False, sync_every=5):
+        self.c, self.log, self.fast, self.sync_every = client, log, fast, sync_every
         self.map = WorldMap()
         self.pos, self.dir = None, 0
         self.energy, self.score, self.state = 100, 0, "?"
         self.obs = Obs()
         self.since_sync = 0
         self.desyncs = 0
+        # The real server does NOT put damage/hit in the 'o' reply: it pushes 'd;<shooter>' and 'h;<target>' lines.
+        self._ev = len(getattr(client, "events", []))
+        self.hit_names, self.damage_names = [], []
         self.refresh()
 
-    # --- mise à jour
+    # --- update
     def observe(self):
         self.obs = parse_observation(self.c.cmd("o", "o"))
+        self._read_events()
         return self.obs
 
+    def _read_events(self):
+        """Turns the pushed 'h;<name>' / 'd;<name>' lines received since the last observation into obs.hit / obs.damage."""
+        ev = getattr(self.c, "events", None)
+        if ev is None: return
+        new, self._ev = ev[self._ev:], len(ev)
+        self.hit_names = [l.split(";", 1)[1] for l in new if l.startswith("h;")]
+        self.damage_names = [l.split(";", 1)[1] for l in new if l.startswith("d;")]
+        if self.hit_names: self.obs.hit = True
+        if self.damage_names: self.obs.damage = True
+
     def refresh(self, check=False, do_observe=True):
-        """Observation + statut serveur. check=True : compare avec l'état déduit localement."""
+        """Observation + server status. check=True: compare with the locally deduced state."""
         if do_observe: self.observe()
         st = parse_user_status(self.c.cmd("q", "s"))
         if st:
             if check and ((st["x"], st["y"]) != self.pos or (st["dir"] is not None and st["dir"] != self.dir)):
                 self.desyncs += 1
-                self.log(f"[DESYNC] déduit pos={self.pos} dir={self.dir} / serveur pos={(st['x'], st['y'])} dir={st['dir']}")
+                self.log(f"[DESYNC] deduced pos={self.pos} dir={self.dir} / server pos={(st['x'], st['y'])} dir={st['dir']}")
             self.pos = (st["x"], st["y"])
             if st["dir"] is not None: self.dir = st["dir"]
             self.energy, self.score, self.state = st["energy"], st["score"], st["state"]
         if self.pos:
             self.map.record(self.pos, self.obs)
         self.since_sync = 0
-        self.log(f"[état] pos={self.pos} dir={self.dir} énergie={self.energy} score={self.score} obs={self.obs.tokens()}")
+        self.log(f"[state] pos={self.pos} dir={self.dir} energy={self.energy} score={self.score} obs={self.obs.tokens()}")
         return self.obs
 
     def _front(self, back=False):
@@ -256,36 +278,36 @@ class Perception:
     def _move(self, cmd, back):
         target = self._front(back)
         before = self.pos
-        sur = self.map.status(target) in ("safe", "visited")
+        safe = self.map.status(target) in ("safe", "visited")
         self.c.cmd(cmd)
         self.since_sync += 1
-        if not self.rapide:
+        if not self.fast:
             self.refresh()
         else:
             self.observe()
             if not self.obs.blocked:
-                self.pos = target           # déduction locale
-            if not sur or self.since_sync >= self.sync_every:
-                self.refresh(check=True, do_observe=False)   # vérification contre le serveur
+                self.pos = target           # local deduction
+            if not safe or self.since_sync >= self.sync_every:
+                self.refresh(check=True, do_observe=False)   # check against the server
             else:
                 self.map.record(self.pos, self.obs)
-                self.log(f"[rapide] pos={self.pos} obs={self.obs.tokens()}")
-        bouge = self.pos != before
-        if not bouge:
+                self.log(f"[fast] pos={self.pos} obs={self.obs.tokens()}")
+        moved = self.pos != before
+        if not moved:
             self.map.mark_wall(target)
-            self.log(f"[carte] obstacle en {target}")
-        return bouge
+            self.log(f"[map] obstacle at {target}")
+        return moved
 
     def _turn(self, cmd, delta):
         self.c.cmd(cmd)
         self.dir = (self.dir + delta) % 4
         self.since_sync += 1
-        if self.rapide and self.since_sync < self.sync_every:
-            self.observe()                  # l'ennemi se détecte dans la direction du regard
+        if self.fast and self.since_sync < self.sync_every:
+            self.observe()                  # enemies are detected in the facing direction
             return self.obs
-        return self.refresh(check=self.rapide)
+        return self.refresh(check=self.fast)
 
-    # --- actions pour B
+    # --- actions for part B
     def forward(self): return self._move("w", False)
     def backward(self): return self._move("s", True)
     def turn_left(self): return self._turn("a", -1)
