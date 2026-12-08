@@ -15,7 +15,8 @@ States, in priority order:
   CAMP     nothing useful left                            -> wait on a treasure spot (observing costs nothing)
   WAIT     agent not in 'game' state (e.g. dead)          -> wait and poll the server
 Pits are never entered: falling in one costs -1000 and ends the game.
-With low energy, every path also avoids the row and column of the last enemy seen (its line of fire).
+With low energy, every path also avoids the row and column of the last enemy seen (its line of fire) and of the
+cells where an unseen enemy shot us (30 s, doubled at each new episode on the same row/column).
 """
 import time
 from perception import DIRS
@@ -28,7 +29,7 @@ class Agent:
     def __init__(self, p, log=print, potion_threshold=90, heal_energy=60, flee_energy=50,
                  respawn_wait=40.0, max_respawn_wait=300.0, scan_cooldown=6.0, max_risk=6,
                  camp_wait=0.5, inactive_wait=1.0, duel_timeout=5.0, enemy_energy=100, danger_memory=15.0,
-                 max_misses=4, miss_ignore=10.0, clock=time.time):
+                 max_misses=4, miss_ignore=10.0, hot_memory=30.0, hot_max=900.0, clock=time.time):
         self.p, self.log, self.clock = p, log, clock
         self.potion_threshold = potion_threshold  # same rule as part A: no potion above this energy
         self.heal_energy = heal_energy            # go looking for a potion at or below this energy
@@ -38,6 +39,8 @@ class Agent:
         self.enemy_energy = enemy_energy          # assumed energy of an enemy at the start of a duel
         self.danger_memory = danger_memory        # seconds the last seen enemy position is kept
         self.max_misses, self.miss_ignore = max_misses, miss_ignore   # give up on a target after N shots w/o hit
+        self.hot_memory = hot_memory              # seconds the lines through a cell where an unseen enemy shot us stay "hot"
+        self.hot_max = hot_max                    # ... doubled at each new episode on the same row/column, up to this
         self.respawn_wait = respawn_wait          # seconds before revisiting an emptied item spot
         self.max_respawn_wait = max_respawn_wait
         self.scan_cooldown = scan_cooldown        # seconds between two 360-degree scans
@@ -55,6 +58,8 @@ class Agent:
         self.duel_hits, self.last_combat = 0, -1e9   # our hits in the current duel -> estimated enemy energy
         self.enemy_cell, self.enemy_seen = None, -1e9  # last enemy position seen in the line of sight
         self.avoid = None                              # cells not to enter this step (enemy line of fire)
+        self.hot = {}                                  # cell -> (time, duration) of a shot from an unseen enemy
+        self.hot_hist = []                             # every cell where that happened (one per episode)
         self.flee_horizontal = None                    # axis to leave while fleeing (fixed for the whole flight)
         self.miss_key, self.misses, self.miss_until = None, 0, -1e9   # shots without a hit at the same target
 
@@ -137,6 +142,19 @@ class Agent:
             self.log(f"[combat] hit {name}")
         for name in p.damage_names:
             self.log(f"[combat] damage from {name} (energy {p.energy})")
+        if p.damage_names and p.obs.enemy_dist is None and p.pos:
+            # Shot by an enemy we cannot see: it is on this cell's row or column. Remember it, so that with low
+            # energy we do not walk straight back into the same line of fire (seen in a test: 4 round trips, dead).
+            # Exponential back-off: each new episode on the same row/column doubles how long the lines stay hot.
+            x, y = p.pos
+            if p.pos in self._hot_area(now):
+                dur = self.hot.get(p.pos, (0.0, self.hot_memory))[1]       # same episode: do not escalate
+            else:
+                prior = sum(1 for (hx, hy) in self.hot_hist if hx == x or hy == y)
+                dur = min(self.hot_max, self.hot_memory * 2 ** prior)
+                self.hot_hist.append(p.pos)
+            self.hot[p.pos] = (now, dur)
+            self.log(f"[combat] shot at {p.pos} by an unseen enemy: row/column marked hot for {dur:.0f} s")
         if p.obs.enemy_dist is not None:
             dx, dy = DIRS[p.dir]
             self.enemy_cell, self.enemy_seen = (p.pos[0] + dx * p.obs.enemy_dist, p.pos[1] + dy * p.obs.enemy_dist), now
@@ -157,6 +175,19 @@ class Agent:
                 c = (ex + dx * k, ey + dy * k)
                 if not m.inside(*c) or c in m.walls: break
                 cells.add(c)
+        return cells
+
+    def _hot_area(self, now):
+        """Rows and columns (up to 10 cells, stopping at known walls) through every recently "hot" cell."""
+        m, cells = self.p.map, set()
+        for c in [c for c, (t, dur) in self.hot.items() if now - t > dur]: del self.hot[c]
+        for (hx, hy) in self.hot:
+            cells.add((hx, hy))
+            for dx, dy in DIRS:
+                for k in range(1, 11):
+                    c = (hx + dx * k, hy + dy * k)
+                    if not m.inside(*c) or c in m.walls: break
+                    cells.add(c)
         return cells
 
     def _target_ignored(self, now):
@@ -188,8 +219,11 @@ class Agent:
         if self.state != FLEE or self.flee_horizontal is None:
             self.flee_horizontal = p.dir in (1, 3)
         near = {(x + dx, y + dy) for dx in range(-3, 4) for dy in range(-3, 4) if 0 < abs(dx) + abs(dy) <= 3}
+        hot = self._hot_area(now)
         if danger:
             off = {c for c in near if c not in danger and m.is_safe(c)}
+        elif hot and p.pos in hot:   # shot by an enemy we never saw: it is on our row OR column -> leave both
+            off = {c for c in near if c not in hot and m.is_safe(c)}
         else:
             off = {c for c in near if (c[1] != y if self.flee_horizontal else c[0] != x) and m.is_safe(c)}
         why = f"energy {p.energy}, enemy estimated at {self.enemy_energy - 10 * self.duel_hits}"
@@ -202,6 +236,15 @@ class Agent:
         if m.is_safe(p._front()): return self._act("F", "to get away")
         if m.is_safe(p._front(back=True)): return self._act("B", "to get away")
         return self._act("R", "looking for a way out")
+
+    def _leave_hot(self, now):
+        """Walks (<= 3 steps) to a cell outside every hot row/column. False if there is none within reach."""
+        m = self.p.map
+        hot, x, y = self._hot_area(now), *self.p.pos
+        off = {(x + dx, y + dy) for dx in range(-3, 4) for dy in range(-3, 4) if 0 < abs(dx) + abs(dy) <= 3}
+        off = {c for c in off if c not in hot and m.is_safe(c)}
+        why = "still on a hot row/column, leaving it before exploring"
+        return self._go({c for c in off if c in m.visited}, FLEE, why) or self._go(off, FLEE, why)
 
     def _should_grab(self):
         p, o = self.p, self.p.obs
@@ -217,8 +260,13 @@ class Agent:
         self._remember()
         self._combat_update(now)
         low = p.energy <= self.flee_energy
-        self.avoid = self._line_of_fire(now) if low else None
+        base = self._line_of_fire(now) if low else None
+        self.avoid = base                      # used by FLEE: only the enemy's known line (hot cells would trap it)
 
+        if low and p.pos in self._hot_area(now) and not (o.damage or o.enemy_dist is not None):
+            # One step of the flight is not enough: we may still stand on the hot row/column, and exploring from
+            # here would walk straight back into the shooter's line. Finish leaving it first.
+            if self._leave_hot(now): return
         if low and (o.damage or o.enemy_dist is not None) and not self._enemy_weaker():   # low energy: do not pick fights
             self.scan_left = 0
             return self._flee(now)
@@ -247,6 +295,9 @@ class Agent:
             self._set(SCAN, "under fire, enemy not in sight" if o.damage else "enemy nearby but not in sight")
             return self._act("R", "looking for the enemy")
 
+        if low:                                # walking around with low energy: also keep out of the hot lines
+            hot = self._hot_area(now)
+            if hot and p.pos not in hot: self.avoid = (base | hot) if base else hot
         if p.energy <= self.heal_energy and self._go(self._spots({"red"}), HEAL, f"energy {p.energy}"): return
         if self._go(None, EXPLORE): return
         if self._go(self._spots({"blue", "weak"}), COLLECT, "item spot may have respawned"): return

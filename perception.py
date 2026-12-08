@@ -170,39 +170,62 @@ class WorldMap:
         """Neighbors of src (cell with breeze/flash) that may still contain the hazard."""
         return [n for n in self.neighbors(*src) if n not in self.walls and not self._hazard_free(n, kind)]
 
-    def certain_hazards(self, kind="pit"):
-        src = self.breeze if kind == "pit" else self.flash
-        out = set()
-        for s in src:
-            sus = self._suspects(s, kind)
-            if len(sus) == 1: out.add(sus[0])
-        return out
+    # The deductions below only depend on the sets visited/walls/breeze/no_breeze/flash/no_flash, which only ever
+    # grow. Their sizes are therefore a reliable "version" of the map: results are cached until one size changes
+    # (this makes status()/frontier() cheap on big maps; before, every call rescanned all breeze/flash cells).
+    def _cache(self):
+        sig = (len(self.visited), len(self.walls), len(self.breeze), len(self.no_breeze),
+               len(self.flash), len(self.no_flash))
+        if getattr(self, "_csig", None) != sig:
+            self._csig, self._cdata = sig, {}
+        return self._cdata
 
-    def possible_hazards(self, kind="pit"):
-        src = self.breeze if kind == "pit" else self.flash
-        out = set()
-        for s in src: out.update(self._suspects(s, kind))
-        return out
+    def _certain(self, kind):
+        c = self._cache()
+        if ("certain", kind) not in c:
+            src = self.breeze if kind == "pit" else self.flash
+            out = set()
+            for s in src:
+                sus = self._suspects(s, kind)
+                if len(sus) == 1: out.add(sus[0])
+            c[("certain", kind)] = frozenset(out)
+        return c[("certain", kind)]
+
+    def _possible(self, kind):
+        c = self._cache()
+        if ("possible", kind) not in c:
+            src = self.breeze if kind == "pit" else self.flash
+            out = set()
+            for s in src: out.update(self._suspects(s, kind))
+            c[("possible", kind)] = frozenset(out)
+        return c[("possible", kind)]
+
+    def certain_hazards(self, kind="pit"): return set(self._certain(kind))
+
+    def possible_hazards(self, kind="pit"): return set(self._possible(kind))
 
     def status(self, c):
         """'wall' | 'visited' | 'pit' | 'tele' | 'risky' | 'safe' | 'unknown'."""
         if not self.inside(*c) or c in self.walls: return WALL
         if c in self.visited: return "visited"
-        if c in self.certain_hazards("pit"): return "pit"
-        if c in self.certain_hazards("tele"): return "tele"
-        if c in self.possible_hazards("pit") or c in self.possible_hazards("tele"): return "risky"
+        if c in self._certain("pit"): return "pit"
+        if c in self._certain("tele"): return "tele"
+        if c in self._possible("pit") or c in self._possible("tele"): return "risky"
         if self._hazard_free(c, "pit") and self._hazard_free(c, "tele"): return "safe"
         return "unknown"
 
     def is_safe(self, c): return self.status(c) in ("visited", "safe")
 
     def frontier(self):
-        """Safe unvisited cells (exploration targets for part B)."""
-        cand = set()
-        for v in self.visited:
-            for n in self.neighbors(*v):
-                if n not in self.visited and self.status(n) == "safe": cand.add(n)
-        return cand
+        """Safe unvisited cells (exploration targets for part B). Returns a fresh set (callers may modify it)."""
+        cache = self._cache()
+        if "frontier" not in cache:
+            cand = set()
+            for v in self.visited:
+                for n in self.neighbors(*v):
+                    if n not in self.visited and self.status(n) == "safe": cand.add(n)
+            cache["frontier"] = frozenset(cand)
+        return set(cache["frontier"])
 
     def render(self, pos=None):
         sym = {"wall": "#", "visited": ".", "pit": "P", "tele": "T", "risky": "?", "safe": "s", "unknown": " "}

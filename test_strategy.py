@@ -2,6 +2,7 @@
 item pickup and score, then lets the state machine play a few hundred steps on a small walled area.
 Damage and hits are pushed as 'd;<name>' / 'h;<name>' lines, like the real server does.
 Scenario 1: harmless enemy, low starting energy. Scenario 2: the enemy shoots back (duel)."""
+import time
 from perception import *
 from strategy import Agent
 from test_perception import FakeWorld   # also used directly in scenario 3
@@ -75,12 +76,15 @@ class FakeWorld2(FakeWorld):
 
 BOX = {(x, 9) for x in range(12)} | {(11, y) for y in range(10)}   # keeps the test area small
 
-def run(w, steps=600):
+def run(w, steps=600, dt=0.0):
+    """dt = simulated seconds per step (the real server gives ~10 actions/s, i.e. dt=0.1). With dt=0 time is frozen,
+    so time-limited memories (enemy line of fire, hot cells...) never expire during the test."""
     p = Perception(w, log=lambda *a: None)
-    lines = []
-    a = Agent(p, log=lines.append, camp_wait=0, inactive_wait=0)
+    lines, now = [], [0.0]
+    a = Agent(p, log=lines.append, camp_wait=0, inactive_wait=0, clock=(lambda: now[0]) if dt else time.time)
     for _ in range(steps):
         if p.state != "game": break
+        now[0] += dt
         a.step()
         assert not w.dead, f"fell into a pit at {w.pos}"
     states = {l.split("-> ")[1].split()[0] for l in lines if l.startswith("[FSM]")}
@@ -88,7 +92,7 @@ def run(w, steps=600):
 
 if __name__ == "__main__":
     w = FakeWorld2(pits={(3, 2), (6, 5)}, walls={(4, 4), (4, 3)} | BOX, start=(1, 1))
-    a, lines, states = run(w)
+    a, lines, states = run(w, dt=0.1)   # 0.1 s per step: the 30 s memory of a shot from an unseen enemy expires
     print("\n".join(lines[:25]), "\n...")
     print("states visited:", sorted(states))
     print("score", w.score, "| energy", w.energy, "| enemy hp", w.enemy_hp, "| treasures left", w.treasure,
@@ -139,3 +143,14 @@ if __name__ == "__main__":
     print("shots at the unreachable enemy:", a.shots)
     assert 4 <= a.shots <= 8, "keeps shooting at a target it never hits"
     print("OK (scenario 4)")
+
+    # Scenario 5 (regression found with a local mock server): low energy, an enemy we never see keeps shooting along
+    # a column/row we have to cross. The drone used to flee one step, walk straight back into the same line and die
+    # after a few round trips. It must now stay alive and still collect the treasure.
+    w = FakeWorld2(shoots=True, energy=40, pits=set(), walls=set(BOX), start=(1, 1))
+    w.potion, w.tele, w.damage_next = set(), set(), False
+    w.enemy, w.treasure = (5, 6), {(9, 2)}
+    a, lines, states = run(w, 500)
+    print("states visited:", sorted(states), "| energy", w.energy, "| treasure left", w.treasure, "| score", w.score)
+    assert w.energy > 0, "died going back and forth through the line of fire of an unseen enemy"
+    print("OK (scenario 5)")

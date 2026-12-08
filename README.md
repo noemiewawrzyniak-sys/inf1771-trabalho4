@@ -48,6 +48,14 @@ on screen and also written to `main_log.txt` (with the raw server traffic), or t
 Cells that may contain a pit are never entered. With energy ≤ 50, paths also avoid the row and column of the
 last enemy seen (its line of fire) for 15 seconds.
 
+When an enemy we never saw shoots us, the drone knows it is on its row or column. With energy ≤ 50 it first leaves
+both lines, then avoids them for 30 s (doubled at each new episode on the same row/column, max 15 min), so it does
+not walk straight back into the same line of fire. A static shooter guarding a corridor can still wear it down
+slowly: potions (HEAL) are the only real answer.
+
+`WorldMap` caches its deductions (they only change when the map grows), so each decision stays at about 1–2 ms
+even on a fully explored map.
+
 Damage and hits are not part of the `o` reply on the real server: it pushes `d;<shooter>` and `h;<target>` lines,
 which `Perception` turns into `obs.damage` / `obs.hit`.
 
