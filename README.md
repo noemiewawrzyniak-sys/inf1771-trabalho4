@@ -3,6 +3,31 @@
 Python agent that connects to the INF1771 server (TCP, port 8888), explores the map, collects treasures,
 fights other drones and logs every action on screen.
 
+## Group members
+
+| Name | Student ID |
+|---|---|
+| Noemie Wawrzyniak | 2620620 |
+| Gabrielle Mulinari | 1811897 |
+
+## Project overview
+
+The drone never sees the map: it builds its own map from its sensors and combines three AI techniques
+covered in the course.
+
+1. **Logic (perception):** a Wumpus-world style knowledge base. A breeze means a pit in a neighbouring cell,
+   a flash means a teleporter. From these facts the drone deduces which cells are safe, certainly dangerous
+   or still risky, and it only walks on cells proven safe.
+2. **Search (planning):** Dijkstra over (x, y, direction) with the real action costs (moving and turning both
+   cost 1), used to reach the nearest unexplored safe cell, a treasure, a potion or a way out of a line of fire.
+3. **Finite state machine (decision):** at every step the drone picks one action according to a priority list
+   of states: flee when low on energy and under fire, attack an enemy in sight, pick up items, look around
+   when an enemy is heard, go heal, explore, revisit treasure spots that may have respawned, use teleporters
+   when nothing safe is left, or wait.
+
+The behaviour was tuned with logs from real matches on the training server (e.g. reading the `d;`/`h;` hit
+notifications, fleeing before energy gets too low, giving up on targets that are out of reach).
+
 ## Running
 
 ```
