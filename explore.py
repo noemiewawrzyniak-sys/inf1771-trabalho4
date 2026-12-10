@@ -1,15 +1,7 @@
-"""Exploration (part A) with Dijkstra planning: real costs (forward, backward, turn = 1 each),
-so the drone backs up instead of turning around and avoids zigzags.
-Usage: python explore.py [max_actions] [--fast] [--host=H] [--port=P]   -> writes explore_log.txt"""
 import heapq, sys, time
 from perception import Client, Perception, DIRS
 
 def plan(p, targets=None, allow_enter=False, avoid=None):
-    """Returns (action, target) with action in F/B/L/R: first action of the cheapest path
-    to a safe unvisited cell. None if there is none.
-    Part B: `targets` replaces the frontier with any set of cells; with allow_enter=True the final
-    cell may be one that is not proven safe (used to step into a cell known to be pit-free);
-    cells in `avoid` are never entered (e.g. an enemy's line of fire)."""
     m = p.map
     targets = m.frontier() if targets is None else set(targets)
     targets.discard(p.pos)
@@ -42,7 +34,6 @@ def execute(p, act):
     return {"F": p.forward, "B": p.backward, "L": p.turn_left, "R": p.turn_right}[act]()
 
 def explore(p, log, max_actions=150, stop_on_enemy=True, potion_threshold=90):
-    """Red potion picked up only if energy <= potion_threshold (otherwise -5 for nothing, energy already full)."""
     grab_attempts = {}
     skipped_potions = set()
     for i in range(max_actions):

@@ -1,4 +1,3 @@
-"""Test without a server: fake world (HYPOTHETICAL reply format) + naive BFS exploration."""
 from collections import deque
 from perception import *
 

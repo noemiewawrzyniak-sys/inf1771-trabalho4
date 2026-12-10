@@ -10,6 +10,8 @@ fights other drones and logs every action on screen.
 | Noemie Wawrzyniak | 2620620 |
 | Gabrielle Mulinari | 1811897 |
 
+Drone name used at the competition (09/12): **Tinkie**.
+
 ## Project overview
 
 The drone never sees the map: it builds its own map from its sensors and combines three AI techniques

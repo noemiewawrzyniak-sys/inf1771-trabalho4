@@ -1,4 +1,3 @@
-"""Test with a local mini-server that mimics the REAL replies from probe_log (unsolicited lines included)."""
 import socket, threading
 from perception import *
 
@@ -8,7 +7,7 @@ def server(srv):
     for line in f:
         k = line.strip()
         rep = {"q": "s;6;28;east;game;0;100", "o": "o;", "g": "g;Game;272"}.get(k)
-        if k == "e": f.write("h;DroneX\nd;DroneX\ns;6;28;east;game;240;90\n"); f.flush()   # pushed, like the real server
+        if k == "e": f.write("h;DroneX\nd;DroneX\ns;6;28;east;game;240;90\n"); f.flush()
         if rep: f.write(rep + "\n"); f.flush()
 
 srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1)
